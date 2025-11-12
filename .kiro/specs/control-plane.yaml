@@ -1,0 +1,271 @@
+openapi: 3.1.0
+info:
+  title: GPU4ALL Control Plane API
+  version: 0.1.0
+  description: |
+    P2P GPU marketplace API connecting providers to consumers.
+    Handles registration, heartbeats, bookings, and session orchestration.
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local development
+  - url: https://api.gpu4all.dev/v1
+    description: Production (Azure)
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Provider:
+      type: object
+      required: [id, user_id, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        tunnel_url:
+          type: string
+          format: uri
+        status:
+          type: string
+          enum: [pending, active, offline]
+        created_at:
+          type: string
+          format: date-time
+
+    GPU:
+      type: object
+      required: [id, provider_id, model, vram_gb, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        model:
+          type: string
+          example: "NVIDIA RTX 4090"
+        vram_gb:
+          type: integer
+          example: 24
+        cuda_cores:
+          type: integer
+        status:
+          type: string
+          enum: [available, in-use, down]
+        price_per_hour:
+          type: number
+          format: float
+        reliability_score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 100
+
+    Booking:
+      type: object
+      required: [id, user_id, gpu_id, hours, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        gpu_id:
+          type: string
+          format: uuid
+        hours:
+          type: integer
+          minimum: 1
+          maximum: 24
+        amount:
+          type: number
+          format: float
+        status:
+          type: string
+          enum: [pending, paid, active, completed, failed, cancelled]
+        jupyter_url:
+          type: string
+          format: uri
+        start_time:
+          type: string
+          format: date-time
+        end_time:
+          type: string
+          format: date-time
+
+paths:
+  /provider/register:
+    post:
+      summary: Register a provider's GPU
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [gpu_model, vram_gb, tunnel_url]
+              properties:
+                gpu_model:
+                  type: string
+                vram_gb:
+                  type: integer
+                cuda_cores:
+                  type: integer
+                tunnel_url:
+                  type: string
+                  format: uri
+                price_per_hour:
+                  type: number
+      responses:
+        '201':
+          description: GPU registered successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GPU'
+        '401':
+          description: Unauthorized
+
+  /provider/heartbeat:
+    post:
+      summary: Provider liveness check
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [gpu_id]
+              properties:
+                gpu_id:
+                  type: string
+                  format: uuid
+                metrics:
+                  type: object
+                  properties:
+                    gpu_utilization:
+                      type: number
+                    memory_used_gb:
+                      type: number
+      responses:
+        '200':
+          description: Heartbeat acknowledged
+        '404':
+          description: GPU not found
+
+  /consumer/gpus:
+    get:
+      summary: List available GPUs
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: min_vram
+          in: query
+          schema:
+            type: integer
+        - name: max_price
+          in: query
+          schema:
+            type: number
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [price_asc, price_desc, reliability]
+      responses:
+        '200':
+          description: List of available GPUs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  gpus:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GPU'
+
+  /consumer/book:
+    post:
+      summary: Create a booking
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [gpu_id, hours]
+              properties:
+                gpu_id:
+                  type: string
+                  format: uuid
+                hours:
+                  type: integer
+                  minimum: 1
+                  maximum: 24
+      responses:
+        '201':
+          description: Booking created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  booking:
+                    $ref: '#/components/schemas/Booking'
+                  payment_url:
+                    type: string
+                    format: uri
+
+  /consumer/session/{bookingId}:
+    get:
+      summary: Get booking/session status
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Session details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+
+  /webhook/payment:
+    post:
+      summary: Payment provider webhook
+      description: Called by Razorpay/Stripe after payment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Provider-specific payload
+      responses:
+        '200':
+          description: Webhook processed
+        '400':
+          description: Invalid signature
